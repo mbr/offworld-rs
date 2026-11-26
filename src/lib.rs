@@ -5,6 +5,7 @@ use std::{marker::PhantomData, sync::Arc};
 use serde::Serialize;
 use serde_json::Value;
 
+pub mod cadence;
 pub mod delivery;
 pub mod websocket;
 
