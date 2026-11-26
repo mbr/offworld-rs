@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub mod delivery;
+pub mod websocket;
 
 /// Retains one typed view's encoded snapshot and JSON diff base.
 #[derive(Debug)]
