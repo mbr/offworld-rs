@@ -5,6 +5,8 @@ use std::{marker::PhantomData, sync::Arc};
 use serde::Serialize;
 use serde_json::Value;
 
+pub mod delivery;
+
 /// Retains one typed view's encoded snapshot and JSON diff base.
 #[derive(Debug)]
 pub struct ViewPublisher<V> {

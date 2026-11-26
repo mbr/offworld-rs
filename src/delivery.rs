@@ -1,0 +1,199 @@
+//! Atomically registers subscribers and fans out ordered publications.
+
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
+};
+
+use serde::Serialize;
+use thiserror::Error;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use super::ViewPublisher as Core;
+
+/// Shares a typed publisher and its bounded subscriber queues.
+pub struct ViewPublisher<V> {
+    /// Serializes registration with publication, never with socket I/O.
+    inner: Arc<Mutex<Inner<V>>>,
+}
+
+impl<V> Clone for ViewPublisher<V> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+/// Owns publication state and subscriber lifetimes.
+struct Inner<V> {
+    /// Computes snapshots and patches.
+    core: Core<V>,
+    /// Tracks active subscriber queues.
+    subscribers: Vec<Subscriber>,
+    /// Bounds each subscriber's backlog.
+    capacity: NonZeroUsize,
+    /// Prevents subscriptions and publications after shutdown.
+    closed: bool,
+}
+
+impl<V> Drop for Inner<V> {
+    fn drop(&mut self) {
+        for subscriber in &self.subscribers {
+            subscriber.closed.cancel();
+        }
+    }
+}
+
+/// Tracks one consumer without retaining its receiving endpoint.
+struct Subscriber {
+    /// Carries ordered patches without blocking publication.
+    updates: mpsc::Sender<Arc<str>>,
+    /// Interrupts delivery immediately when a queue overflows or closes.
+    closed: CancellationToken,
+}
+
+/// Provides an initial snapshot followed by a gap-free stream of patches.
+pub struct Subscription {
+    /// Shares the full view captured at registration.
+    pub snapshot: Arc<str>,
+    /// Signals shutdown or eviction independently of queued patches.
+    pub closed: CancellationToken,
+    /// Receives patches published after registration.
+    updates: mpsc::Receiver<Arc<str>>,
+}
+
+impl Subscription {
+    /// Receives the next patch, discarding queued data after eviction.
+    pub async fn recv(&mut self) -> Option<Arc<str>> {
+        tokio::select! {
+            biased;
+            _ = self.closed.cancelled() => None,
+            patch = self.updates.recv() => patch,
+        }
+    }
+}
+
+/// Reports publication or lifecycle failures without changing the retained view.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// Serialization failed before committing a publication.
+    #[error("view encoding failed")]
+    Encoding(#[source] serde_json::Error),
+    /// The publisher no longer accepts work.
+    #[error("view publisher is closed")]
+    Closed,
+    /// A previous panic invalidated the shared publisher.
+    #[error("view publisher lock is poisoned")]
+    Poisoned,
+}
+
+impl<V: Serialize> ViewPublisher<V> {
+    /// Creates a publisher with bounded subscriber queues.
+    pub fn new(initial: &V) -> Result<Self, Error> {
+        Self::with_capacity(initial, NonZeroUsize::new(128).expect("positive capacity"))
+    }
+
+    /// Creates a publisher with an explicit per-subscriber backlog limit.
+    pub fn with_capacity(initial: &V, capacity: NonZeroUsize) -> Result<Self, Error> {
+        Ok(Self {
+            inner: Arc::new(Mutex::new(Inner {
+                core: Core::new(initial).map_err(Error::Encoding)?,
+                subscribers: Vec::new(),
+                capacity,
+                closed: false,
+            })),
+        })
+    }
+
+    /// Captures a snapshot and registers for subsequent patches atomically.
+    pub fn subscribe(&self) -> Result<Subscription, Error> {
+        let mut inner = self.inner.lock().map_err(|_| Error::Poisoned)?;
+        if inner.closed {
+            return Err(Error::Closed);
+        }
+        inner.subscribers.retain(|s| !s.updates.is_closed());
+        let (sender, updates) = mpsc::channel(inner.capacity.get());
+        let closed = CancellationToken::new();
+        inner.subscribers.push(Subscriber {
+            updates: sender,
+            closed: closed.clone(),
+        });
+        Ok(Subscription {
+            snapshot: inner.core.snapshot(),
+            closed,
+            updates,
+        })
+    }
+
+    /// Publishes without waiting for consumers, evicting those that fall behind.
+    pub fn publish(&self, view: &V) -> Result<(), Error> {
+        let mut inner = self.inner.lock().map_err(|_| Error::Poisoned)?;
+        if inner.closed {
+            return Err(Error::Closed);
+        }
+        let Some(patch) = inner.core.publish(view).map_err(Error::Encoding)? else {
+            return Ok(());
+        };
+        inner.subscribers.retain(|subscriber| {
+            if subscriber.updates.try_send(Arc::clone(&patch)).is_ok() {
+                true
+            } else {
+                subscriber.closed.cancel();
+                false
+            }
+        });
+        Ok(())
+    }
+
+    /// Interrupts current consumers and rejects subsequent operations.
+    pub fn close(&self) -> Result<(), Error> {
+        let mut inner = self.inner.lock().map_err(|_| Error::Poisoned)?;
+        inner.closed = true;
+        for subscriber in inner.subscribers.drain(..) {
+            subscriber.closed.cancel();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{num::NonZeroUsize, sync::Arc};
+
+    use serde_json::{Value, json};
+
+    use super::{Error, ViewPublisher};
+
+    /// Preserves ordered replicas and disconnects only lagging consumers.
+    #[tokio::test]
+    async fn replicates_and_bounds_backlogs() {
+        let publisher =
+            ViewPublisher::with_capacity(&json!(0), NonZeroUsize::new(1).expect("capacity"))
+                .expect("publisher");
+        let mut fast = publisher.subscribe().expect("subscribe");
+        let mut slow = publisher.subscribe().expect("subscribe");
+        assert!(Arc::ptr_eq(&fast.snapshot, &slow.snapshot));
+        let mut replica: Value = serde_json::from_str(&fast.snapshot).expect("snapshot");
+        for value in [1, 2] {
+            publisher.publish(&json!(value)).expect("publish");
+            let patch = fast.recv().await.expect("patch");
+            json_patch::patch(
+                &mut replica,
+                &serde_json::from_str::<json_patch::Patch>(&patch).expect("decode"),
+            )
+            .expect("apply");
+            assert_eq!(replica, json!(value));
+        }
+        assert!(slow.recv().await.is_none());
+        let late = publisher.subscribe().expect("resubscribe");
+        assert_eq!(&*late.snapshot, "2");
+        publisher.publish(&json!(2)).expect("unchanged");
+        assert!(fast.updates.try_recv().is_err());
+        publisher.close().expect("close");
+        assert!(fast.recv().await.is_none());
+        assert!(matches!(publisher.subscribe(), Err(Error::Closed)));
+        assert!(matches!(publisher.publish(&json!(3)), Err(Error::Closed)));
+    }
+}
