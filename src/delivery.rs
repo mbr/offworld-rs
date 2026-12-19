@@ -7,18 +7,18 @@ use std::{
 
 use serde::Serialize;
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use super::ViewPublisher as Core;
+use crate::Publisher;
 
 /// Shares a typed publisher and its bounded subscriber queues.
-pub struct ViewPublisher<V> {
+pub struct SharedPublisher<V> {
     /// Serializes registration with publication, never with socket I/O.
     inner: Arc<Mutex<Inner<V>>>,
 }
 
-impl<V> Clone for ViewPublisher<V> {
+impl<V> Clone for SharedPublisher<V> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -29,7 +29,7 @@ impl<V> Clone for ViewPublisher<V> {
 /// Owns publication state and subscriber lifetimes.
 struct Inner<V> {
     /// Computes snapshots and patches.
-    core: Core<V>,
+    core: Publisher<V>,
     /// Tracks active subscriber queues.
     subscribers: Vec<Subscriber>,
     /// Bounds each subscriber's backlog.
@@ -81,6 +81,9 @@ pub enum Error {
     /// Serialization failed before committing a publication.
     #[error("view encoding failed")]
     Encoding(#[source] serde_json::Error),
+    /// The requested backlog exceeds Tokio's channel capacity limit.
+    #[error("subscriber capacity exceeds the channel limit")]
+    InvalidCapacity,
     /// The publisher no longer accepts work.
     #[error("view publisher is closed")]
     Closed,
@@ -89,17 +92,20 @@ pub enum Error {
     Poisoned,
 }
 
-impl<V: Serialize> ViewPublisher<V> {
+impl<V: Serialize> SharedPublisher<V> {
     /// Creates a publisher with bounded subscriber queues.
     pub fn new(initial: &V) -> Result<Self, Error> {
         Self::with_capacity(initial, NonZeroUsize::new(128).expect("positive capacity"))
     }
 
-    /// Creates a publisher with an explicit per-subscriber backlog limit.
+    /// Sets the backlog per subscriber, up to [`Semaphore::MAX_PERMITS`].
     pub fn with_capacity(initial: &V, capacity: NonZeroUsize) -> Result<Self, Error> {
+        if capacity.get() > Semaphore::MAX_PERMITS {
+            return Err(Error::InvalidCapacity);
+        }
         Ok(Self {
             inner: Arc::new(Mutex::new(Inner {
-                core: Core::new(initial).map_err(Error::Encoding)?,
+                core: Publisher::new(initial).map_err(Error::Encoding)?,
                 subscribers: Vec::new(),
                 capacity,
                 closed: false,
@@ -164,13 +170,13 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{Error, ViewPublisher};
+    use super::{Error, SharedPublisher};
 
     /// Preserves ordered replicas and disconnects only lagging consumers.
     #[tokio::test]
     async fn replicates_and_bounds_backlogs() {
         let publisher =
-            ViewPublisher::with_capacity(&json!(0), NonZeroUsize::new(1).expect("capacity"))
+            SharedPublisher::with_capacity(&json!(0), NonZeroUsize::new(1).expect("capacity"))
                 .expect("publisher");
         let mut fast = publisher.subscribe().expect("subscribe");
         let mut slow = publisher.subscribe().expect("subscribe");

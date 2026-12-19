@@ -1,27 +1,24 @@
-//! Serves a snapshot followed by ordered JSON Patch text frames at `/view`.
+//! Serves Offworld subscriptions over Axum WebSockets.
 //!
-//! This read-only endpoint has no authentication; bind it to a trusted interface
-//! or place it behind an authenticated proxy. Reconnect after any closure to
-//! obtain a fresh snapshot rather than reusing an interrupted patch stream.
+//! Apply access control to the route before exposing private data.
 
 use std::time::Duration;
 
 use axum::{
-    Router,
     extract::{
         State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{MethodRouter, get},
 };
 use serde::Serialize;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
-use super::delivery::{Subscription, ViewPublisher};
+use crate::delivery::{SharedPublisher, Subscription};
 
 /// Bounds individual writes, including the initial snapshot.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,16 +27,18 @@ const HEARTBEAT: Duration = Duration::from_secs(20);
 /// Drops clients that stop responding to heartbeats.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Creates a mountable router backed by the supplied publisher.
-pub fn router<V: Serialize + Send + Sync + 'static>(publisher: ViewPublisher<V>) -> Router {
-    Router::new()
-        .route("/view", get(upgrade::<V>))
-        .with_state(publisher)
+/// Creates a WebSocket endpoint for use with [`axum::Router::route`].
+pub fn route<V, S>(publisher: SharedPublisher<V>) -> MethodRouter<S>
+where
+    V: Serialize + 'static,
+    S: Clone + Send + Sync + 'static,
+{
+    get(upgrade::<V>).with_state(publisher)
 }
 
 /// Captures a subscription before handing the connection to the transport.
-async fn upgrade<V: Serialize + Send + Sync + 'static>(
-    State(publisher): State<ViewPublisher<V>>,
+async fn upgrade<V: Serialize + 'static>(
+    State(publisher): State<SharedPublisher<V>>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     match publisher.subscribe() {

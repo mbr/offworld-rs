@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
+use axum::Router;
 use futures_util::{SinkExt, StreamExt};
-use picard::view_publisher::{delivery::ViewPublisher, websocket};
+use offworld::{delivery::SharedPublisher, websocket};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, time::timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -12,12 +13,12 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 #[tokio::test]
 async fn streams_snapshot_then_patches() {
     timeout(Duration::from_secs(10), async {
-        let publisher = ViewPublisher::new(&json!({"count": 0})).expect("publisher");
+        let publisher = SharedPublisher::new(&json!({"count": 0})).expect("publisher");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
-        let router = websocket::router(publisher.clone());
+        let router = Router::new().route("/board", websocket::route(publisher.clone()));
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
-        let url = format!("ws://{address}/view");
+        let url = format!("ws://{address}/board");
         let (mut client, _) = connect_async(&url).await.expect("connect");
         let snapshot = client
             .next()

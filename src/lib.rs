@@ -1,4 +1,4 @@
-//! Computes shared snapshots and RFC 6902 patches without performing I/O.
+#![doc = include_str!("../README.md")]
 
 use std::{marker::PhantomData, sync::Arc};
 
@@ -6,12 +6,14 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub mod cadence;
+#[cfg(feature = "tokio")]
 pub mod delivery;
+#[cfg(feature = "axum")]
 pub mod websocket;
 
-/// Retains one typed view's encoded snapshot and JSON diff base.
+/// Computes snapshots and ordered JSON patches for a serializable view.
 #[derive(Debug)]
-pub struct ViewPublisher<V> {
+pub struct Publisher<V> {
     /// Holds the last successfully published JSON model.
     state: Value,
     /// Shares the encoded snapshot without copying it per subscriber.
@@ -20,7 +22,7 @@ pub struct ViewPublisher<V> {
     view_type: PhantomData<fn() -> V>,
 }
 
-impl<V: Serialize> ViewPublisher<V> {
+impl<V: Serialize> Publisher<V> {
     /// Encodes the initial view before accepting publications.
     pub fn new(view: &V) -> Result<Self, serde_json::Error> {
         let state = serde_json::to_value(view)?;
@@ -37,7 +39,9 @@ impl<V: Serialize> ViewPublisher<V> {
         Arc::clone(&self.snapshot)
     }
 
-    /// Returns a patch when changed, leaving state untouched on encoding failure.
+    /// Returns a patch relative to the previous snapshot, or `None` if unchanged.
+    ///
+    /// Encoding errors leave the last successful snapshot intact.
     pub fn publish(&mut self, view: &V) -> Result<Option<Arc<str>>, serde_json::Error> {
         let state = serde_json::to_value(view)?;
         let patch = json_patch::diff(&self.state, &state);
@@ -57,13 +61,13 @@ mod tests {
     use serde::Serialize;
     use serde_json::{Value, json};
 
-    use super::ViewPublisher;
+    use super::Publisher;
 
     /// Reconstructs successive views including removals and array changes.
     #[test]
     fn patches_reconstruct_snapshots() {
         let initial = json!({"items": [1, 2], "removed": true});
-        let mut publisher = ViewPublisher::new(&initial).expect("initial view");
+        let mut publisher = Publisher::new(&initial).expect("initial view");
         let mut replica: Value = serde_json::from_str(&publisher.snapshot()).expect("snapshot");
         assert!(
             publisher
@@ -93,7 +97,7 @@ mod tests {
     /// Leaves the previous snapshot intact when serialization fails.
     #[test]
     fn failed_publication_is_atomic() {
-        let mut publisher = ViewPublisher::new(&Fallible(false)).expect("initial view");
+        let mut publisher = Publisher::new(&Fallible(false)).expect("initial view");
         let snapshot = publisher.snapshot();
         assert!(publisher.publish(&Fallible(true)).is_err());
         assert_eq!(publisher.snapshot(), snapshot);
