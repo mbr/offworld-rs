@@ -56,6 +56,14 @@ publisher.publish(&json!({"ICE42": {"platform": "5"}}))?;
 
 To coalesce frequent changes before constructing a view, use `cadence::Cadence` to schedule publication.
 
+## Shared and personal views
+
+The application decides what each view contains, who can subscribe, and how long the publisher lives. A publisher can serve everyone, a group, one user's devices, or a single connection. `SharedPublisher` computes and encodes each patch once for all subscribers to that view.
+
+For example, a station display and a mobile app can render the same departure board differently. The app can also open a second WebSocket for the signed-in passenger's itinerary. Both views can outlive an individual connection, so opening another tab need not create a new application session.
+
+Each stream updates and reconnects independently. If two values must change together from the client's perspective, publish them in the same view.
+
 ## Prior art and related projects
 
 ### Where rendering happens
@@ -64,7 +72,7 @@ To coalesce frequent changes before constructing a view, use `cadence::Cadence` 
 
 [LiveState](https://github.com/launchscout/live_state) uses [Phoenix Channels](https://hexdocs.pm/phoenix/channels.html) to send application state instead. Clients render that state locally and send events back to the server. Updates carry a JSON Patch and a version number. If the versions fall out of sequence, the [client requests fresh state](https://github.com/launchscout/phx-live-state/blob/main/src/LiveState.ts) on the same channel.
 
-Offworld also leaves rendering to the client. The server chooses which data to publish. For example, a station display and a mobile app can share the same departure board data while presenting it differently. `SharedPublisher` computes and encodes each patch once for all subscribers to that view.
+Like LiveState, Offworld sends data for the client to render. The server publishes a JSON view of its application state.
 
 ### Choosing what to replicate
 
