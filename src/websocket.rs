@@ -53,15 +53,15 @@ async fn upgrade<V: Serialize + 'static>(
 }
 
 /// Delivers ordered frames while servicing control frames and bounded liveness.
-pub async fn serve(mut socket: WebSocket, mut subscription: Subscription) {
-    let closed = subscription.closed.clone();
-    if send(
-        &mut socket,
-        Message::Text(subscription.snapshot.to_string().into()),
-        &closed,
-    )
-    .await
-    {
+pub async fn serve(mut socket: WebSocket, subscription: Subscription) {
+    let Subscription {
+        snapshot,
+        closed,
+        mut updates,
+    } = subscription;
+    let initial = Message::Text(snapshot.to_string().into());
+    drop(snapshot);
+    if send(&mut socket, initial, &closed).await {
         let mut last_received = Instant::now();
         let mut heartbeat = interval_at(last_received + HEARTBEAT, HEARTBEAT);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -91,7 +91,7 @@ pub async fn serve(mut socket: WebSocket, mut subscription: Subscription) {
                         _ => break,
                     }
                 }
-                patch = subscription.recv() => {
+                patch = updates.recv() => {
                     let Some(patch) = patch else { break };
                     if !send(&mut socket, Message::Text(patch.to_string().into()), &closed).await {
                         break;

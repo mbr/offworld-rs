@@ -69,7 +69,7 @@ pub struct Subscription {
     /// Signals shutdown or eviction independently of queued patches.
     pub closed: CancellationToken,
     /// Receives patches published after registration.
-    updates: mpsc::Receiver<Arc<str>>,
+    pub(crate) updates: mpsc::Receiver<Arc<str>>,
 }
 
 impl Subscription {

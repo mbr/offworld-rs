@@ -1,6 +1,6 @@
 //! Verifies the snapshot/patch contract over a real loopback WebSocket.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
@@ -20,6 +20,7 @@ use tokio_tungstenite::{
 async fn streams_snapshot_then_patches() {
     timeout(Duration::from_secs(10), async {
         let publisher = SharedPublisher::new(&json!({"count": 0})).expect("publisher");
+        let initial = Arc::downgrade(&publisher.subscribe().expect("snapshot probe").snapshot);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
         let router = Router::new().route("/board", websocket::route(publisher.clone()));
@@ -53,6 +54,10 @@ async fn streams_snapshot_then_patches() {
             .expect("apply");
             assert_eq!(replica, json!({"count": count}));
         }
+        assert!(
+            initial.upgrade().is_none(),
+            "socket retained initial snapshot"
+        );
         client
             .send(Message::Ping(vec![1, 2].into()))
             .await
