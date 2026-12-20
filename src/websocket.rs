@@ -52,8 +52,8 @@ async fn upgrade<V: Serialize + 'static>(
     }
 }
 
-/// Delivers ordered frames while servicing control frames and bounded liveness.
-pub async fn serve(mut socket: WebSocket, subscription: Subscription) {
+/// Streams a fresh subscription before any of its patches have been consumed.
+async fn serve(mut socket: WebSocket, subscription: Subscription) {
     let Subscription {
         snapshot,
         closed,

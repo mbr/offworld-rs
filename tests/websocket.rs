@@ -66,6 +66,7 @@ async fn streams_snapshot_then_patches() {
             matches!(client.next().await, Some(Ok(Message::Pong(data))) if data.as_ref() == [1, 2])
         );
         let (mut late, _) = connect_async(&url).await.expect("reconnect");
+        publisher.publish(&json!({"count": 4})).expect("publish");
         let snapshot = late
             .next()
             .await
@@ -76,6 +77,12 @@ async fn streams_snapshot_then_patches() {
         assert_eq!(
             serde_json::from_str::<Value>(&snapshot).expect("JSON"),
             replica
+        );
+        let patch = client.next().await.expect("patch").expect("frame");
+        assert!(matches!(patch, Message::Text(_)));
+        assert_eq!(
+            late.next().await.expect("first patch").expect("frame"),
+            patch
         );
         let close = CloseFrame {
             code: CloseCode::Normal,
