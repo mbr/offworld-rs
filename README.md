@@ -1,6 +1,8 @@
 # offworld
 
-`offworld` publishes a serializable Rust view as a stream of JSON updates. Clients receive the complete view when they connect, then a patch whenever the view changes.
+`offworld` keeps clients in sync with a Rust value over WebSockets. Your application keeps its existing state and chooses what to expose as a view implementing `serde::Serialize`.
+
+Call `publish(&view)` with the complete view. Offworld computes the JSON patch once for all subscribers and sends nothing if the view is unchanged.
 
 ## The Offworld protocol
 
