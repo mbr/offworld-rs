@@ -4,7 +4,9 @@
 
 ## The Offworld protocol
 
-The first WebSocket text message is a JSON snapshot. Each subsequent message is a [JSON Patch](https://www.rfc-editor.org/rfc/rfc6902) relative to the preceding document. The server closes the connection if an update would be lost. Reconnecting starts a new stream with a fresh snapshot.
+Each WebSocket connection carries one server-computed view. The first text message contains a complete JSON snapshot. Each subsequent text message contains a [JSON Patch](https://www.rfc-editor.org/rfc/rfc6902) to apply to the current document. Message order determines the meaning, so the snapshot can be any JSON value, including an array.
+
+The server closes the connection if an update would be lost. Reconnecting starts a new stream with a fresh snapshot.
 
 ## Publishing a view
 
@@ -53,3 +55,27 @@ publisher.publish(&json!({"ICE42": {"platform": "5"}}))?;
 `SharedPublisher` captures the snapshot and registers for subsequent patches in one operation. Each subscriber has a bounded queue. If it fills, only that subscriber is disconnected. For other transports, the `tokio` feature provides `SharedPublisher` and `subscribe()` directly.
 
 To coalesce frequent changes before constructing a view, use `cadence::Cadence` to schedule publication.
+
+## Prior art and related projects
+
+### Where rendering happens
+
+[Phoenix LiveView](https://hexdocs.pm/phoenix_live_view/Phoenix.LiveView.html) renders templates on the server and sends changes to the rendered output. Its [template engine](https://hexdocs.pm/phoenix_live_view/Phoenix.LiveView.Engine.html) tracks which values each expression depends on, so it can skip parts of the template when those values stay the same.
+
+[LiveState](https://github.com/launchscout/live_state) uses [Phoenix Channels](https://hexdocs.pm/phoenix/channels.html) to send application state instead. Clients render that state locally and send events back to the server. Updates carry a JSON Patch and a version number. If the versions fall out of sequence, the [client requests fresh state](https://github.com/launchscout/phx-live-state/blob/main/src/LiveState.ts) on the same channel.
+
+Offworld also leaves rendering to the client. The server chooses which data to publish. For example, a station display and a mobile app can share the same departure board data while presenting it differently. `SharedPublisher` computes and encodes each patch once for all subscribers to that view.
+
+### Choosing what to replicate
+
+[Meteor's DDP](https://github.com/meteor/meteor/blob/devel/packages/ddp/DDP.md) keeps collections of identified documents in sync. Overlapping subscriptions contribute to the same local collection through `added`, `changed`, and `removed` messages. With [GraphQL Live Query](https://github.com/n1ru4l/graphql-live-query), the client specifies a query. Its optional [patch middleware](https://github.com/n1ru4l/graphql-live-query/blob/main/packages/graphql-live-query-patch/src/createLiveQueryPatchGenerator.ts) compares successive results and numbers each update.
+
+The Offworld publisher takes a complete view on each publication and computes the difference from the previous one. This distinction matters for batching: the server can coalesce changes before computing the view, but a client that batches updates must still apply every published patch in order.
+
+### Streaming a document
+
+[Steve](https://github.com/WebDevEngines/steve) streams an initial document followed by JSON patches over Server-Sent Events. [WebSocket JSON Patch](https://cetra3.github.io/blog/synchronising-with-websocket/) demonstrates a similar approach in Rust with Axum and Serde, using explicit `Full` and `Patch` messages.
+
+[go-realtime](https://github.com/jpillora/go-realtime/blob/master/object.go) chose between sending a patch and sending the full object. Its successor, [Velox](https://github.com/jpillora/velox#protocol), can compute a patch against a version retained from an earlier connection.
+
+Offworld starts each connection with a fresh snapshot. This costs bandwidth on reconnect but lets the server discard the patch history. [RFC 8895, section 13](https://www.rfc-editor.org/rfc/rfc8895.html#section-13) explains the same tradeoff for Application-Layer Traffic Optimization (ALTO) update streams: even a server that buffers updates needs a way to restore clients that have been offline longer than its buffer covers.
