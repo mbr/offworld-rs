@@ -13,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{MethodRouter, get},
 };
+use futures_util::SinkExt;
 use serde::Serialize;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 use tokio_util::sync::CancellationToken;
@@ -81,6 +82,12 @@ pub async fn serve(mut socket: WebSocket, mut subscription: Subscription) {
                             if !send(&mut socket, Message::Pong(data), &closed).await { break; }
                         }
                         Some(Ok(Message::Pong(_))) => {}
+                        Some(Ok(Message::Close(_))) => {
+                            // Tungstenite already queued the close reply.
+                            let _ = timeout(WRITE_TIMEOUT, socket.flush()).await;
+                            debug!("peer closed view websocket");
+                            return;
+                        }
                         _ => break,
                     }
                 }

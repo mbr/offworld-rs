@@ -7,7 +7,13 @@ use futures_util::{SinkExt, StreamExt};
 use offworld::{delivery::SharedPublisher, websocket};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, time::timeout};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{
+        Message,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    },
+};
 
 /// Replicates successive views and handles reconnects, control frames, and shutdown.
 #[tokio::test]
@@ -66,13 +72,18 @@ async fn streams_snapshot_then_patches() {
             serde_json::from_str::<Value>(&snapshot).expect("JSON"),
             replica
         );
+        let close = CloseFrame {
+            code: CloseCode::Normal,
+            reason: "done".into(),
+        };
+        late.close(Some(close.clone())).await.expect("client close");
+        assert_eq!(
+            late.next().await.expect("close reply").expect("frame"),
+            Message::Close(Some(close))
+        );
         publisher.close().expect("close publisher");
         assert!(matches!(
             client.next().await,
-            Some(Ok(Message::Close(_))) | None
-        ));
-        assert!(matches!(
-            late.next().await,
             Some(Ok(Message::Close(_))) | None
         ));
         assert!(connect_async(&url).await.is_err());
