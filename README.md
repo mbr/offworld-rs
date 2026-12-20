@@ -1,6 +1,6 @@
 # offworld
 
-`offworld` publishes a serializable Rust view as a stream of JSON updates. Clients receive the complete view when they connect, then only the changes.
+`offworld` publishes a serializable Rust view as a stream of JSON updates. Clients receive the complete view when they connect, then a patch whenever the view changes.
 
 ## The Offworld protocol
 
@@ -8,7 +8,7 @@ The first WebSocket text message is a JSON snapshot. Each subsequent message is 
 
 ## Publishing a view
 
-`Publisher` computes snapshots and patches synchronously. Send `snapshot()` to each new client, then forward the patches returned by `publish()` in order.
+`Publisher` computes snapshots and patches synchronously. Send `snapshot()` to each new client, then forward the patches returned by `publish()` in order. When a single root replacement is smaller than the diff, `publish()` returns that operation instead.
 
 ```rust
 use offworld::Publisher;

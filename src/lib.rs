@@ -41,7 +41,8 @@ impl<V: Serialize> Publisher<V> {
 
     /// Returns a patch relative to the previous snapshot, or `None` if unchanged.
     ///
-    /// Encoding errors leave the last successful snapshot intact.
+    /// If replacing the root takes fewer bytes than the diff, the patch contains
+    /// a single `replace` operation. Encoding errors leave the snapshot intact.
     pub fn publish(&mut self, view: &V) -> Result<Option<Arc<str>>, serde_json::Error> {
         self.publish_value(serde_json::to_value(view)?)
     }
@@ -52,11 +53,22 @@ impl<V: Serialize> Publisher<V> {
         if patch.0.is_empty() {
             return Ok(None);
         }
-        let snapshot = serde_json::to_string(&state)?.into();
-        let patch = serde_json::to_string(&patch)?.into();
+        let snapshot = serde_json::to_string(&state)?;
+        let patch = compact_patch(serde_json::to_string(&patch)?, &snapshot);
         self.state = state;
-        self.snapshot = snapshot;
-        Ok(Some(patch))
+        self.snapshot = snapshot.into();
+        Ok(Some(patch.into()))
+    }
+}
+
+/// Compares complete wire sizes and reuses the encoded view for a root replace.
+fn compact_patch(diff: String, snapshot: &str) -> String {
+    let prefix = r#"[{"op":"replace","path":"","value":"#;
+    let suffix = "}]";
+    if diff.len() > prefix.len() + snapshot.len() + suffix.len() {
+        format!("{prefix}{snapshot}{suffix}")
+    } else {
+        diff
     }
 }
 
@@ -94,6 +106,28 @@ mod tests {
             assert_eq!(
                 replica,
                 serde_json::from_str::<Value>(&publisher.snapshot()).expect("snapshot")
+            );
+        }
+    }
+
+    /// Replaces a growing array in one operation, then diffs the new base.
+    #[test]
+    fn chooses_smaller_patch() {
+        let mut publisher = Publisher::new(&json!([])).expect("publisher");
+        for (view, expected) in [
+            (
+                json!([1, 2, 3]),
+                json!([{"op":"replace","path":"","value":[1, 2, 3]}]),
+            ),
+            (
+                json!([1, 4, 3]),
+                json!([{"op":"replace","path":"/1","value":4}]),
+            ),
+        ] {
+            let patch = publisher.publish(&view).expect("publish").expect("changed");
+            assert_eq!(
+                serde_json::from_str::<Value>(&patch).expect("patch"),
+                expected
             );
         }
     }
