@@ -38,11 +38,19 @@ struct Inner<V> {
     closed: bool,
 }
 
-impl<V> Drop for Inner<V> {
-    fn drop(&mut self) {
-        for subscriber in &self.subscribers {
+impl<V> Inner<V> {
+    /// Terminates delivery without relying on the retained publication state.
+    fn close(&mut self) {
+        self.closed = true;
+        for subscriber in self.subscribers.drain(..) {
             subscriber.closed.cancel();
         }
+    }
+}
+
+impl<V> Drop for Inner<V> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -158,19 +166,21 @@ impl<V: Serialize> SharedPublisher<V> {
     }
 
     /// Interrupts current consumers and rejects subsequent operations.
+    ///
+    /// Cancels subscribers even when returning [`Error::Poisoned`].
     pub fn close(&self) -> Result<(), Error> {
-        let mut inner = self.inner.lock().map_err(|_| Error::Poisoned)?;
-        inner.closed = true;
-        for subscriber in inner.subscribers.drain(..) {
-            subscriber.closed.cancel();
-        }
-        Ok(())
+        let (mut inner, result) = match self.inner.lock() {
+            Ok(inner) => (inner, Ok(())),
+            Err(error) => (error.into_inner(), Err(Error::Poisoned)),
+        };
+        inner.close();
+        result
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{num::NonZeroUsize, sync::Arc};
+    use std::{num::NonZeroUsize, panic::catch_unwind, sync::Arc};
 
     use serde::{Serialize, Serializer};
     use serde_json::{Value, json};
@@ -199,6 +209,24 @@ mod tests {
         assert!(matches!(result, Err(Error::Closed)));
         let inner = publisher.inner.lock().expect("lock");
         assert_eq!(&*inner.core.snapshot(), "false");
+    }
+
+    /// Cancels queued delivery on shutdown without clearing lock poisoning.
+    #[tokio::test]
+    async fn close_terminates_poisoned_publisher() {
+        let publisher = SharedPublisher::new(&0).expect("publisher");
+        let mut subscriber = publisher.subscribe().expect("subscribe");
+        publisher.publish(&1).expect("queue patch");
+        let panic = catch_unwind(|| {
+            let _guard = publisher.inner.lock().expect("lock");
+            panic!("poison publisher");
+        });
+        assert!(panic.is_err());
+        assert!(matches!(publisher.close(), Err(Error::Poisoned)));
+        assert!(subscriber.closed.is_cancelled());
+        assert!(subscriber.recv().await.is_none());
+        assert!(matches!(publisher.publish(&2), Err(Error::Poisoned)));
+        assert!(matches!(publisher.subscribe(), Err(Error::Poisoned)));
     }
 
     /// Preserves ordered replicas and disconnects only lagging consumers.
