@@ -134,12 +134,16 @@ impl<V: Serialize> SharedPublisher<V> {
     }
 
     /// Publishes without waiting for consumers, evicting those that fall behind.
+    ///
+    /// Views serialize outside the lock and commit in lock acquisition order.
     pub fn publish(&self, view: &V) -> Result<(), Error> {
+        let state = serde_json::to_value(view);
         let mut inner = self.inner.lock().map_err(|_| Error::Poisoned)?;
         if inner.closed {
             return Err(Error::Closed);
         }
-        let Some(patch) = inner.core.publish(view).map_err(Error::Encoding)? else {
+        let state = state.map_err(Error::Encoding)?;
+        let Some(patch) = inner.core.publish_value(state).map_err(Error::Encoding)? else {
             return Ok(());
         };
         inner.subscribers.retain(|subscriber| {
@@ -168,9 +172,34 @@ impl<V: Serialize> SharedPublisher<V> {
 mod tests {
     use std::{num::NonZeroUsize, sync::Arc};
 
+    use serde::{Serialize, Serializer};
     use serde_json::{Value, json};
 
     use super::{Error, SharedPublisher};
+
+    /// Closes the publisher from within serialization when supplied.
+    struct Reentrant(Option<SharedPublisher<Self>>);
+
+    impl Serialize for Reentrant {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            if let Some(publisher) = &self.0 {
+                // Fail rather than deadlock if serialization holds the lock.
+                assert!(publisher.inner.try_lock().is_ok());
+                publisher.close().expect("reentrant close");
+            }
+            serializer.serialize_bool(self.0.is_some())
+        }
+    }
+
+    /// Honors shutdown during serialization before committing a new view.
+    #[test]
+    fn serialization_can_close_publisher() {
+        let publisher = SharedPublisher::new(&Reentrant(None)).expect("publisher");
+        let result = publisher.publish(&Reentrant(Some(publisher.clone())));
+        assert!(matches!(result, Err(Error::Closed)));
+        let inner = publisher.inner.lock().expect("lock");
+        assert_eq!(&*inner.core.snapshot(), "false");
+    }
 
     /// Preserves ordered replicas and disconnects only lagging consumers.
     #[tokio::test]

@@ -43,7 +43,11 @@ impl<V: Serialize> Publisher<V> {
     ///
     /// Encoding errors leave the last successful snapshot intact.
     pub fn publish(&mut self, view: &V) -> Result<Option<Arc<str>>, serde_json::Error> {
-        let state = serde_json::to_value(view)?;
+        self.publish_value(serde_json::to_value(view)?)
+    }
+
+    /// Commits a serialized view and returns its patch if the view changed.
+    fn publish_value(&mut self, state: Value) -> Result<Option<Arc<str>>, serde_json::Error> {
         let patch = json_patch::diff(&self.state, &state);
         if patch.0.is_empty() {
             return Ok(None);
