@@ -66,7 +66,7 @@ async fn serve(mut socket: WebSocket, subscription: Subscription) {
         let mut heartbeat = interval_at(last_received + HEARTBEAT, HEARTBEAT);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
-            tokio::select! {
+            let patch = tokio::select! {
                 biased;
                 _ = closed.cancelled() => break,
                 _ = heartbeat.tick() => {
@@ -74,6 +74,7 @@ async fn serve(mut socket: WebSocket, subscription: Subscription) {
                         || !send(&mut socket, Message::Ping(Vec::new().into()), &closed).await {
                         break;
                     }
+                    continue;
                 }
                 received = socket.recv() => {
                     last_received = Instant::now();
@@ -90,13 +91,18 @@ async fn serve(mut socket: WebSocket, subscription: Subscription) {
                         }
                         _ => break,
                     }
+                    // Give a queued patch a turn even if the socket stays readable.
+                    let Ok(patch) = updates.try_recv() else { continue };
+                    patch
                 }
-                patch = updates.recv() => {
-                    let Some(patch) = patch else { break };
-                    if !send(&mut socket, Message::Text(patch.to_string().into()), &closed).await {
-                        break;
-                    }
-                }
+                patch = updates.recv() => match patch {
+                    Some(patch) => patch,
+                    None => break,
+                },
+            };
+            let message = Message::Text(patch.to_string().into());
+            if !send(&mut socket, message, &closed).await {
+                break;
             }
         }
     }

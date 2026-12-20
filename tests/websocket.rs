@@ -58,15 +58,16 @@ async fn streams_snapshot_then_patches() {
             initial.upgrade().is_none(),
             "socket retained initial snapshot"
         );
-        client
-            .send(Message::Ping(vec![1, 2].into()))
-            .await
-            .expect("ping");
-        assert!(
-            matches!(client.next().await, Some(Ok(Message::Pong(data))) if data.as_ref() == [1, 2])
-        );
         let (mut late, _) = connect_async(&url).await.expect("reconnect");
         publisher.publish(&json!({"count": 4})).expect("publish");
+        let ping_count = 8;
+        for i in 0..ping_count {
+            client
+                .feed(Message::Ping(vec![i].into()))
+                .await
+                .expect("ping");
+        }
+        client.flush().await.expect("flush pings");
         let snapshot = late
             .next()
             .await
@@ -78,12 +79,22 @@ async fn streams_snapshot_then_patches() {
             serde_json::from_str::<Value>(&snapshot).expect("JSON"),
             replica
         );
-        let patch = client.next().await.expect("patch").expect("frame");
+        let patch = late.next().await.expect("first patch").expect("frame");
         assert!(matches!(patch, Message::Text(_)));
-        assert_eq!(
-            late.next().await.expect("first patch").expect("frame"),
-            patch
-        );
+        let mut pongs = 0;
+        for _ in 0..=ping_count {
+            match client.next().await.expect("response").expect("frame") {
+                Message::Pong(data) => {
+                    assert_eq!(data.as_ref(), [pongs]);
+                    pongs += 1;
+                }
+                frame => {
+                    assert!(pongs <= 1, "control frames starved a ready patch");
+                    assert_eq!(frame, patch);
+                }
+            }
+        }
+        assert_eq!(pongs, ping_count);
         let close = CloseFrame {
             code: CloseCode::Normal,
             reason: "done".into(),
