@@ -1,7 +1,7 @@
 [package]
 name = "offworld"
 description = "Publish typed views as JSON snapshots and patches over the Offworld protocol"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mbr/offworld-rs"
@@ -26,7 +26,7 @@ tokio-util = { version = "0.7", optional = true }
 tracing = { version = "0.1", optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "test-util", "time"] }
 tokio-tungstenite = "0.29"
 
 [[test]]

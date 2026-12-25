@@ -6,7 +6,10 @@ use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use offworld::{delivery::SharedPublisher, websocket};
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, time::timeout};
+use tokio::{
+    net::TcpListener,
+    time::{advance, pause, resume, timeout},
+};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{
@@ -14,6 +17,77 @@ use tokio_tungstenite::{
         protocol::{CloseFrame, frame::coding::CloseCode},
     },
 };
+
+/// Checks that invalid limits are rejected before the route starts serving.
+#[test]
+fn validates_time_limits() {
+    let mut builder = websocket::Config::builder();
+    assert_eq!(
+        builder
+            .heartbeat_interval(Duration::ZERO)
+            .build()
+            .expect_err("zero interval"),
+        websocket::ConfigError::ZeroHeartbeatInterval
+    );
+    assert_eq!(
+        builder
+            .heartbeat_interval(Duration::from_secs(60))
+            .build()
+            .expect_err("no time for pong"),
+        websocket::ConfigError::IdleTimeoutTooShort
+    );
+    assert_eq!(
+        builder
+            .without_heartbeat()
+            .write_timeout(Duration::ZERO)
+            .build()
+            .expect_err("zero write timeout"),
+        websocket::ConfigError::ZeroWriteTimeout
+    );
+}
+
+/// Moves only the timer clock, leaving loopback I/O on real time.
+async fn elapse(seconds: u64) {
+    pause();
+    advance(Duration::from_secs(seconds)).await;
+    resume();
+}
+
+/// Endpoints sharing a publisher can enforce different peer liveness policies.
+#[tokio::test]
+async fn per_route_heartbeats() {
+    let publisher = SharedPublisher::new(&0).expect("publisher");
+    let mut builder = websocket::Config::builder();
+    let timed = builder
+        .heartbeat_interval(Duration::from_secs(2))
+        .idle_timeout(Duration::from_secs(6))
+        .build()
+        .expect("timed config");
+    let quiet = builder.without_heartbeat().build().expect("quiet config");
+    let router = Router::new()
+        .route("/timed", timed.route(publisher.clone()))
+        .route("/quiet", quiet.route(publisher.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let (mut client, _) = connect_async(format!("ws://{address}/timed"))
+        .await
+        .expect("timed client");
+    let (mut quiet, _) = connect_async(format!("ws://{address}/quiet"))
+        .await
+        .expect("quiet client");
+    for socket in [&mut client, &mut quiet] {
+        assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+    }
+    elapse(3).await;
+    assert!(matches!(client.next().await, Some(Ok(Message::Ping(_)))));
+    elapse(4).await;
+    assert!(matches!(client.next().await, Some(Ok(Message::Close(_)))));
+    elapse(60).await;
+    publisher.publish(&1).expect("publish");
+    assert!(matches!(quiet.next().await, Some(Ok(Message::Text(_)))));
+    server.abort();
+}
 
 /// Replicates successive views and handles reconnects, control frames, and shutdown.
 #[tokio::test]

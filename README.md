@@ -58,6 +58,31 @@ publisher.publish(&json!({"ICE42": {"platform": "5"}}))?;
 
 To coalesce frequent changes before constructing a view, use `cadence::Cadence` to schedule publication.
 
+### Connection timeouts
+
+`websocket::route` sends a ping every 20 seconds, checks for 60 seconds of inbound silence on each ping tick, and limits each write to 10 seconds. Customize these limits per route:
+
+```rust
+# #[cfg(feature = "axum")]
+# {
+use std::time::Duration;
+
+use axum::Router;
+use offworld::{delivery::SharedPublisher, websocket};
+
+let publisher = SharedPublisher::new(&0)?;
+let config = websocket::Config::builder()
+    .heartbeat_interval(Duration::from_secs(30))
+    .idle_timeout(Duration::from_secs(90))
+    .write_timeout(Duration::from_secs(15))
+    .build()?;
+let app: Router = Router::new().route("/board", config.route(publisher));
+# }
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The idle timeout must exceed the ping interval. Use `without_heartbeat()` to disable both server pings and idle checks. This leaves silent connection loss to the underlying transport. Peer pings still receive pongs, and writes still time out.
+
 ## Shared and personal views
 
 The application decides what each view contains, who can subscribe, and how long the publisher lives. A publisher can serve everyone, a group, one user's devices, or a single connection. `SharedPublisher` computes and encodes each patch once for all subscribers to that view.
